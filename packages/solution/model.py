@@ -6,7 +6,7 @@ import cv2
 from dt_computer_vision.camera.types import Pixel
 
 from duckietown_messages.actuators.differential_pwm import DifferentialPWM
-from solution.config import CONF_THRESHOLD, STOP_DISTANCE, FORWARD_PWM, DEBUG
+from solution.config import CONF_THRESHOLD, STOP_DISTANCE, FORWARD_PWM, DEBUG, IOU_THRESHOLD
 
 
 class MLModel:
@@ -44,17 +44,42 @@ class MLModel:
         #         Extract cx, cy, w, h (columns 0-3) and class scores (columns 4+).
         #         Hint: class_scores.argmax(axis=1) gives the most-likely class per anchor,
         #               index into the scores array to get the winning score.
+        #         Convert center format to corner format:
+        #         cx/cy/w/h to x1/y1/x2/y2
+
+        temp = np.asarray(raw)
+        temp= temp.T
+        for row in temp:
+            x_center=row[0]
+            y_center=row[1]
+            width= row[2]
+            height=row[3]
+            row[0]=x_center-width/2
+            row[1]=y_center-height/2
+            #we temporarily transformed into (x1,y1,width,height)
+        zeros=np.zeros((temp.shape[0],1),dtype=temp.dtype)
+        boxes=np.hstack((temp,zeros))
         #      2. Filter anchors below CONF_THRESHOLD
         #         If nothing passes the threshold, return np.zeros((0, 6), np.float32).
-        #      3. Convert center format to corner format:
-        #         cx/cy/w/h to x1/y1/x2/y2
-        #      4. Run cv2.dnn.NMSBoxes to suppress overlapping boxes
+        filtered=boxes[boxes[:,4]>CONF_THRESHOLD]
+        if filtered.size==0:
+            return np.zeros((0, 6), np.float32)
+
+        #      3. Run cv2.dnn.NMSBoxes to suppress overlapping boxes
         #         It expects boxes as a list of [x1, y1, w, h] (NOT x2/y2).
         #         If no boxes survive, return np.zeros((0, 6), np.float32).
-        #      5. Assemble the surviving detections into an [M, 6] array:
+        NMSBoxes=filtered[:,0:4].tolist()
+        scores=filtered[:,4].tolist()
+        mask= cv2.dnn.NMSBoxes(NMSBoxes, scores, CONF_THRESHOLD, IOU_THRESHOLD)
+        mask.flatten()
+        #      4. Assemble the surviving detections into an [M, 6] array:
         #         columns: x1, y1, x1+w, y1+h, score, class_id
+        detections = filtered[mask]
+        detections[:, 2] = detections[:, 0] + detections[:, 2]  # x2 = x1 + w
+        detections[:, 3] = detections[:, 1] + detections[:, 3]  # y2 = y1 + h
 
-        return np.zeros((0, 6), np.float32)
+        return detections.astype(np.float32)
+
 
     def _should_stop(self, detections: np.ndarray): 
         
@@ -64,7 +89,7 @@ class MLModel:
 
             print(f"Detection: {x1}-{x2}, {y1}-{y2}, {score}")
             # TODO we don't want to consider detections with confidence (score) below CONF_THRESHOLD (a value you should set in config.py)
-
+            #ALREADY DONE
 
             # TODO we want to stop if there is a duckie closer than STOP_DISTANCE away
             # To calculate if the duckie is too close we need to convert the pixel coordinates to 
@@ -74,6 +99,24 @@ class MLModel:
             # point, you can first convert it to a vector (`vec = self.ground_projector.camera.pixel2vector(pix)`) and
             # then you can intersect that vector with the ground plane (`self.ground_projector.vector2ground(vec)`). 
             # That will be the point on the ground plane corresponding to the input pixel. 
+
+            # 1. ground contact point: box's lower edge's center point
+            u = (x1 + x2) / 2.0
+            v = y2
+
+            # 2. Image plane projection (pixel) to the ground plane (meters)
+            pix = Pixel(x=u, y=v)
+            vec = self.ground_projector.camera.pixel2vector(pix)
+            ground_pt = self.ground_projector.vector2ground(vec)
+
+            # 3. Euclidean distance from the point to the duckiebot
+            distance = np.hypot(ground_pt.x, ground_pt.y)
+            print(f"Duckie distance: {distance:.3f} m")
+
+            # 4. Stop criterion
+            if distance < STOP_DISTANCE:
+                stop = True
+                break
 
         return stop
 

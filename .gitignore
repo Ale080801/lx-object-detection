@@ -15,3 +15,7 @@ assets/data/cifar10/
 
 # TensorRT engines cached by the ONNX backend (packages/utils.py in the recipe)
 trt_cache/
+
+#dataset and raw data
+assets/data/data_collection
+assets/data/duckietown_dataset
